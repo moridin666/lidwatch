@@ -44,6 +44,18 @@ minutes, and never cancels. It also starts the watcher if it is not running.
 
 For a hotkey, bind that command to a Quicksilver trigger.
 
+## Dock charges the Mac but the screens stay black
+
+macOS may be blocking the dock's data connection. It still charges, but
+displays and USB devices do nothing, and with the lid shut you never see the
+prompt to allow it. Check the accessories option in System Settings > Privacy &
+Security:
+
+- **Automatically When Unlocked** is the safer choice. Try it first.
+- **Always** also works while the Mac is locked, but lets any device connect.
+
+`lidwatch` cannot fix this; it only controls sleep.
+
 ## Check it
 
     ~/.local/bin/lidwatch status
