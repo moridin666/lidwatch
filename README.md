@@ -51,3 +51,7 @@ The log is `~/Library/Logs/lidwatch/lidwatch.log`.
 ## Remove
 
     ./uninstall.sh
+
+## License
+
+MIT. See [LICENSE](LICENSE).
