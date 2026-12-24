@@ -21,6 +21,8 @@ cat > $t/ioreg <<'X'
 #!/bin/sh
 echo "    \"AppleClamshellState\" = $(cat $T/lid)"
 X
+print '#!/bin/sh\necho "$1" >> $T/sounds' > $t/afplay; chmod +x $t/afplay
+export AFPLAY=$t/afplay
 chmod +x $t/pmset $t/sudo $t/ioreg
 export PMSET=$t/pmset SUDO=$t/sudo IOREG=$t/ioreg LIDWATCH_INTERVAL=0.1 LIDWATCH_STATE_DIR=$t/state
 print "Battery Power" > $t/power; print 0 > $t/disabled; print No > $t/lid
@@ -44,4 +46,21 @@ check "sudo failure logged once" $(grep -c ERROR $t/state/lidwatch.log) 1
 rm $t/deny; sleep 1; check "recovers when sudo works" $(dis) 1
 $root/bin/lidwatch stop >/dev/null; sleep 1; check "stop restores lid sleep" $(dis) 0
 check "status after stop" "$($root/bin/lidwatch status | head -1)" "watcher:        not running"
+
+# Dock mode, starting with no watcher running
+trap '$root/bin/lidwatch stop >/dev/null; rm -rf $t' EXIT
+print "Battery Power" > $t/power; print No > $t/lid; rm -f $t/slept
+LIDWATCH_HOLD_SECONDS=4 $root/bin/lidwatch dock >/dev/null
+check "dock disables lid sleep on battery" $(dis) 1
+print Yes > $t/lid; sleep 1.5
+check "dock starts the watcher" "$($root/bin/lidwatch status | grep -c 'not running')" 0
+check "hold survives polling on battery, lid shut" "$(dis) $(naps)" "1 0"
+sleep 4; check "expired hold on battery sleeps the Mac" "$(dis) $(naps)" "0 1"
+LIDWATCH_HOLD_SECONDS=2 $root/bin/lidwatch dock >/dev/null
+print "AC Power" > $t/power; sleep 3.5
+check "docked in time: stays awake after hold ends" "$(dis) $(naps)" "1 1"
+$root/bin/lidwatch stop >/dev/null; sleep 1; touch $t/deny
+$root/bin/lidwatch dock 2>/dev/null; check "dock reports failure" $? 1
+check "failure sound played" "$(tail -1 $t/sounds)" /System/Library/Sounds/Basso.aiff
+$root/bin/lidwatch dock soon 2>/dev/null; check "bad minutes rejected" $? 64
 exit $bad

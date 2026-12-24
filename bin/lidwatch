@@ -4,7 +4,10 @@
 #   on charger  -> pmset -a disablesleep 1   (closing the lid does NOT sleep)
 #   on battery  -> pmset -a disablesleep 0   (closing the lid sleeps, as normal)
 #
-# usage: lidwatch run | status | stop
+# usage: lidwatch run | dock [minutes] | status | stop
+#
+# "dock" means "I am about to shut the lid and dock": it turns lid sleep off
+# now and holds it off for 5 minutes, whatever the power source.
 emulate -L zsh
 
 PMSET=${PMSET:-/usr/bin/pmset}
@@ -14,6 +17,8 @@ INTERVAL=${LIDWATCH_INTERVAL:-5}
 STATE_DIR=${LIDWATCH_STATE_DIR:-$HOME/Library/Logs/lidwatch}
 LOG=$STATE_DIR/lidwatch.log
 PIDFILE=$STATE_DIR/lidwatch.pid
+HOLDFILE=$STATE_DIR/dock-until   # epoch second at which the dock hold ends
+AFPLAY=${AFPLAY:-/usr/bin/afplay}
 
 log() { print -r -- "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $LOG }
 
@@ -48,16 +53,29 @@ running_pid() {
   print $pid
 }
 
+# Prints the seconds left on the dock hold; fails if there is none.
+hold_left() {
+  local until
+  [[ -r $HOLDFILE ]] && until=$(<$HOLDFILE)
+  [[ $until == <-> ]] || return 1
+  local left=$(( until - $(date +%s) ))
+  (( left > 0 )) && print $left
+}
+
+chime() { $AFPLAY /System/Library/Sounds/$1.aiff >/dev/null 2>&1 }
+
 cleanup() {
   trap - EXIT
   set_disabled 0 || log "ERROR: could not restore normal sleep on exit"
-  rm -f $PIDFILE
+  rm -f $PIDFILE $HOLDFILE
   log "stopped; normal lid sleep restored"
 }
 
 reconcile() {
   local source=$(power_source) want
+  hold_left >/dev/null && source=dock-hold
   case $source in
+    dock-hold) want=1 ;;
     ac)      want=1 ;;
     battery) want=0 ;;
     *)       return ;;   # could not read power state: change nothing
@@ -98,10 +116,32 @@ case ${1:-} in
       sleep $INTERVAL & wait $!
     done
     ;;
+  dock)
+    minutes=${2:-5}
+    if [[ $minutes != <1-60> ]]; then
+      print -u2 "minutes must be a whole number from 1 to 60"
+      exit 64
+    fi
+    print $(( $(date +%s) + ${LIDWATCH_HOLD_SECONDS:-$(( minutes * 60 ))} )) > $HOLDFILE
+    set_disabled 1
+    if [[ $(sleep_disabled) != 1 ]]; then
+      rm -f $HOLDFILE
+      log "ERROR: dock could not disable lid sleep"
+      print -u2 "FAILED: lid sleep is still on. Do not shut the lid yet."
+      chime Basso
+      exit 1
+    fi
+    # The watcher is what ends the hold, so make sure one is running.
+    running_pid >/dev/null || nohup ${0:A} run >/dev/null 2>&1 </dev/null &!
+    log "dock: lid sleep held off for $minutes min"
+    print "Lid sleep is off for $minutes min. Shut the lid and dock."
+    chime Glass
+    ;;
   status)
     print "watcher:        $(running_pid || print 'not running')"
     print "power source:   $(power_source)"
     print "sleep disabled: $(sleep_disabled)"
+    print "dock hold:      $(hold_left || print none)${$(hold_left):+ seconds left}"
     print "lid closed:     $(lid_closed && print yes || print no)"
     [[ -r $LOG ]] && { print "\nrecent log:"; tail -n 8 $LOG }
     ;;
@@ -113,7 +153,7 @@ case ${1:-} in
     fi
     ;;
   *)
-    print -u2 "usage: lidwatch run | status | stop"
+    print -u2 "usage: lidwatch run | dock [minutes] | status | stop"
     exit 64
     ;;
 esac
