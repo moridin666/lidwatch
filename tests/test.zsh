@@ -59,6 +59,16 @@ sleep 4; check "expired hold on battery sleeps the Mac" "$(dis) $(naps)" "0 1"
 LIDWATCH_HOLD_SECONDS=2 $root/bin/lidwatch dock >/dev/null
 print "AC Power" > $t/power; sleep 3.5
 check "docked in time: stays awake after hold ends" "$(dis) $(naps)" "1 1"
+# Pressing dock again cancels the hold
+print "Battery Power" > $t/power; print No > $t/lid; sleep 1; rm -f $t/slept
+$root/bin/lidwatch dock >/dev/null; $root/bin/lidwatch dock >/dev/null
+check "second press restores lid sleep" $(dis) 0
+check "second press plays its own sound" "$(tail -1 $t/sounds)" /System/Library/Sounds/Submarine.aiff
+sleep 1; check "cancel sticks after polling" "$(dis) $(naps)" "0 0"
+$root/bin/lidwatch dock >/dev/null; check "third press holds again" $(dis) 1
+$root/bin/lidwatch dock 10 >/dev/null; check "explicit minutes extends, not cancels" $(dis) 1
+print "AC Power" > $t/power; $root/bin/lidwatch dock >/dev/null; sleep 1
+check "cancel on charger keeps Mac awake" $(dis) 1
 $root/bin/lidwatch stop >/dev/null; sleep 1; touch $t/deny
 $root/bin/lidwatch dock 2>/dev/null; check "dock reports failure" $? 1
 check "failure sound played" "$(tail -1 $t/sounds)" /System/Library/Sounds/Basso.aiff

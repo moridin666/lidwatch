@@ -7,7 +7,8 @@
 # usage: lidwatch run | dock [minutes] | status | stop
 #
 # "dock" means "I am about to shut the lid and dock": it turns lid sleep off
-# now and holds it off for 5 minutes, whatever the power source.
+# now and holds it off for 5 minutes, whatever the power source. Run it again
+# during the hold to cancel; "dock N" always (re)starts an N-minute hold.
 emulate -L zsh
 
 PMSET=${PMSET:-/usr/bin/pmset}
@@ -117,6 +118,28 @@ case ${1:-} in
     done
     ;;
   dock)
+    if (( $# == 1 )) && hold_left >/dev/null; then
+      rm -f $HOLDFILE
+      if [[ $(power_source) == ac ]]; then
+        # On a charger lid sleep stays off anyway; only the hold ends.
+        log "dock: hold cancelled on charger"
+        print "Dock hold cancelled. On the charger, so lid sleep stays off until you unplug."
+        chime Submarine
+        exit 0
+      fi
+      set_disabled 0
+      if [[ $(sleep_disabled) != 0 ]]; then
+        log "ERROR: dock cancel could not restore lid sleep"
+        print -u2 "FAILED: lid sleep is still off."
+        chime Basso
+        exit 1
+      fi
+      log "dock: hold cancelled; normal lid sleep restored"
+      print "Dock hold cancelled. Closing the lid sleeps the Mac again."
+      chime Submarine
+      lid_closed && $PMSET sleepnow >/dev/null 2>&1
+      exit 0
+    fi
     minutes=${2:-5}
     if [[ $minutes != <1-60> ]]; then
       print -u2 "minutes must be a whole number from 1 to 60"

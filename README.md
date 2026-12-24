@@ -37,9 +37,10 @@ Run this first:
     ~/.local/bin/lidwatch dock
 
 Lid sleep goes off at once and stays off for 5 minutes. Glass sound: go ahead.
-Basso sound: it failed, so do not shut the lid yet. If there is still no power
+Basso sound: it failed, so do not shut the lid yet. Run it again during the
+hold to cancel (Submarine sound), which brings lid sleep back on battery. If there is still no power
 when the time is up, the Mac sleeps as normal. `lidwatch dock 10` holds for 10
-minutes. It also starts the watcher if it is not running.
+minutes, and never cancels. It also starts the watcher if it is not running.
 
 For a hotkey, bind that command to a Quicksilver trigger.
 
