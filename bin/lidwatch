@@ -1,0 +1,119 @@
+#!/bin/zsh
+# lidwatch: keep a MacBook awake with the lid closed while it has external power.
+#
+#   on charger  -> pmset -a disablesleep 1   (closing the lid does NOT sleep)
+#   on battery  -> pmset -a disablesleep 0   (closing the lid sleeps, as normal)
+#
+# usage: lidwatch run | status | stop
+emulate -L zsh
+
+PMSET=${PMSET:-/usr/bin/pmset}
+SUDO=${SUDO:-/usr/bin/sudo}
+IOREG=${IOREG:-/usr/sbin/ioreg}
+INTERVAL=${LIDWATCH_INTERVAL:-5}
+STATE_DIR=${LIDWATCH_STATE_DIR:-$HOME/Library/Logs/lidwatch}
+LOG=$STATE_DIR/lidwatch.log
+PIDFILE=$STATE_DIR/lidwatch.pid
+
+log() { print -r -- "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $LOG }
+
+# Prints ac, battery, or unknown.
+power_source() {
+  local out="$($PMSET -g batt 2>/dev/null)"
+  case $out in
+    *"'AC Power'"*)      print ac ;;
+    *"'Battery Power'"*) print battery ;;
+    *)                   print unknown ;;
+  esac
+}
+
+# Prints 1 when sleep is disabled, otherwise 0.
+sleep_disabled() {
+  $PMSET -g 2>/dev/null | awk '/SleepDisabled/ { v = $2 } END { print v + 0 }'
+}
+
+lid_closed() {
+  $IOREG -r -k AppleClamshellState -d 1 2>/dev/null |
+    grep -q '"AppleClamshellState" = Yes'
+}
+
+# -n: never prompt. Works only through the sudoers rule install.sh adds.
+set_disabled() { $SUDO -n $PMSET -a disablesleep $1 >/dev/null 2>&1 }
+
+running_pid() {
+  local pid
+  [[ -r $PIDFILE ]] && pid=$(<$PIDFILE)
+  [[ $pid == <-> ]] || return 1
+  [[ "$(ps -p $pid -o command= 2>/dev/null)" == *lidwatch*run* ]] || return 1
+  print $pid
+}
+
+cleanup() {
+  trap - EXIT
+  set_disabled 0 || log "ERROR: could not restore normal sleep on exit"
+  rm -f $PIDFILE
+  log "stopped; normal lid sleep restored"
+}
+
+reconcile() {
+  local source=$(power_source) want
+  case $source in
+    ac)      want=1 ;;
+    battery) want=0 ;;
+    *)       return ;;   # could not read power state: change nothing
+  esac
+  [[ $(sleep_disabled) == $want ]] && { failed=0; return }
+
+  set_disabled $want
+  if [[ $(sleep_disabled) != $want ]]; then
+    (( failed )) || log "ERROR: could not set disablesleep=$want (is the sudoers rule installed?)"
+    failed=1
+    return
+  fi
+  failed=0
+  log "power=$source disablesleep=$want"
+
+  # Unplugged with the lid already shut: the lid-close event has passed, so
+  # ask for sleep now rather than leave the Mac running in a bag.
+  if [[ $want == 0 ]] && lid_closed; then
+    log "lid is closed on battery; sleeping now"
+    $PMSET sleepnow >/dev/null 2>&1
+  fi
+}
+
+mkdir -p $STATE_DIR
+case ${1:-} in
+  run)
+    if pid=$(running_pid); then
+      print "lidwatch is already running (pid $pid)"
+      exit 0
+    fi
+    print $$ > $PIDFILE
+    failed=0
+    trap cleanup EXIT
+    trap 'exit 0' INT TERM HUP
+    log "started (pid $$)"
+    while true; do
+      reconcile
+      sleep $INTERVAL & wait $!
+    done
+    ;;
+  status)
+    print "watcher:        $(running_pid || print 'not running')"
+    print "power source:   $(power_source)"
+    print "sleep disabled: $(sleep_disabled)"
+    print "lid closed:     $(lid_closed && print yes || print no)"
+    [[ -r $LOG ]] && { print "\nrecent log:"; tail -n 8 $LOG }
+    ;;
+  stop)
+    if pid=$(running_pid); then
+      kill $pid && print "stopped; normal lid sleep restored"
+    else
+      print "lidwatch is not running"
+    fi
+    ;;
+  *)
+    print -u2 "usage: lidwatch run | status | stop"
+    exit 64
+    ;;
+esac
