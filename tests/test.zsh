@@ -19,10 +19,13 @@ shift; AS_ROOT=1 "$@"
 X
 cat > $t/ioreg <<'X'
 #!/bin/sh
-echo "    \"AppleClamshellState\" = $(cat $T/lid)"
+case "$*" in
+  *HIDIdleTime*) [ -e $T/idle ] && echo "    \"HIDIdleTime\" = $(cat $T/idle)" ;;
+  *) echo "    \"AppleClamshellState\" = $(cat $T/lid)" ;;
+esac
 X
 print '#!/bin/sh\necho "$1" >> $T/sounds' > $t/afplay; chmod +x $t/afplay
-export AFPLAY=$t/afplay
+export AFPLAY=$t/afplay LIDWATCH_SLEEP_GRACE=2
 chmod +x $t/pmset $t/sudo $t/ioreg
 export PMSET=$t/pmset SUDO=$t/sudo IOREG=$t/ioreg LIDWATCH_INTERVAL=0.1 LIDWATCH_STATE_DIR=$t/state
 print "Battery Power" > $t/power; print 0 > $t/disabled; print No > $t/lid
@@ -69,6 +72,17 @@ $root/bin/lidwatch dock >/dev/null; check "third press holds again" $(dis) 1
 $root/bin/lidwatch dock 10 >/dev/null; check "explicit minutes extends, not cancels" $(dis) 1
 print "AC Power" > $t/power; $root/bin/lidwatch dock >/dev/null; sleep 1
 check "cancel on charger keeps Mac awake" $(dis) 1
+# Sleep on request while on the charger
+rm -f $t/slept; print 5000 > $t/idle
+$root/bin/lidwatch sleep >/dev/null; check "sleep works on charger" "$(dis) $(naps)" "0 1"
+print 100 > $t/idle; sleep .5; check "input during grace is ignored" $(dis) 0
+print 9000 > $t/idle; sleep 3
+check "self-wake without input keeps sleep allowed" $(dis) 0
+print 200 > $t/idle; sleep .7; check "key press after wake resumes" $(dis) 1
+print 9000 > $t/idle; $root/bin/lidwatch sleep >/dev/null; $root/bin/lidwatch dock >/dev/null; sleep .5
+check "dock overrides a sleep request" $(dis) 1
+rm -f $t/idle $t/slept; $root/bin/lidwatch sleep 2>/dev/null
+check "unreadable idle time refuses to sleep" "$? $(naps)" "1 0"
 $root/bin/lidwatch stop >/dev/null; sleep 1; touch $t/deny
 $root/bin/lidwatch dock 2>/dev/null; check "dock reports failure" $? 1
 check "failure sound played" "$(tail -1 $t/sounds)" /System/Library/Sounds/Basso.aiff

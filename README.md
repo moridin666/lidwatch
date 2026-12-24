@@ -44,6 +44,14 @@ minutes, and never cancels. It also starts the watcher if it is not running.
 
 For a hotkey, bind that command to a Quicksilver trigger.
 
+## Sleep on purpose while plugged in
+
+    ~/.local/bin/lidwatch sleep
+
+Apple menu > Sleep may only turn the screens off while `lidwatch` is keeping
+the Mac awake. This command really sleeps it (Purr sound). `lidwatch` goes back
+to keeping the Mac awake once you use the keyboard or mouse again.
+
 ## Dock charges the Mac but the screens stay black
 
 macOS may be blocking the dock's data connection. It still charges, but

@@ -4,11 +4,14 @@
 #   on charger  -> pmset -a disablesleep 1   (closing the lid does NOT sleep)
 #   on battery  -> pmset -a disablesleep 0   (closing the lid sleeps, as normal)
 #
-# usage: lidwatch run | dock [minutes] | status | stop
+# usage: lidwatch run | dock [minutes] | sleep | status | stop
 #
 # "dock" means "I am about to shut the lid and dock": it turns lid sleep off
 # now and holds it off for 5 minutes, whatever the power source. Run it again
 # during the hold to cancel; "dock N" always (re)starts an N-minute hold.
+#
+# "sleep" really sleeps the Mac, even on a charger. The watcher then leaves
+# sleep alone until someone uses the keyboard or mouse again.
 emulate -L zsh
 
 PMSET=${PMSET:-/usr/bin/pmset}
@@ -19,6 +22,8 @@ STATE_DIR=${LIDWATCH_STATE_DIR:-$HOME/Library/Logs/lidwatch}
 LOG=$STATE_DIR/lidwatch.log
 PIDFILE=$STATE_DIR/lidwatch.pid
 HOLDFILE=$STATE_DIR/dock-until   # epoch second at which the dock hold ends
+SLEEPFILE=$STATE_DIR/sleep-since   # epoch second of a "sleep" request
+SLEEP_GRACE=${LIDWATCH_SLEEP_GRACE:-20}
 AFPLAY=${AFPLAY:-/usr/bin/afplay}
 
 log() { print -r -- "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $LOG }
@@ -46,6 +51,9 @@ lid_closed() {
 # -n: never prompt. Works only through the sudoers rule install.sh adds.
 set_disabled() { $SUDO -n $PMSET -a disablesleep $1 >/dev/null 2>&1 }
 
+# Writes a state file in one step, so the watcher never reads it half-written.
+put() { print -r -- $2 > $1.$$ && mv -f $1.$$ $1 }
+
 running_pid() {
   local pid
   [[ -r $PIDFILE ]] && pid=$(<$PIDFILE)
@@ -63,22 +71,49 @@ hold_left() {
   (( left > 0 )) && print $left
 }
 
+# Nanoseconds since the last keyboard or mouse input; empty if unreadable.
+idle_ns() {
+  $IOREG -r -k HIDIdleTime -d 1 2>/dev/null |
+    awk '/"HIDIdleTime"/ { print $NF; exit }'
+}
+
+# True while a "sleep" request is in force. It ends at the first input after
+# the grace period. Macs wake briefly by themselves during sleep; waiting for
+# input, not just for this loop to run again, keeps those wakes from switching
+# sleep back off and leaving the Mac on.
+sleep_requested() {
+  [[ -r $SLEEPFILE ]] || { last_idle=0; return 1 }
+  local since=$(<$SLEEPFILE) idle=$(idle_ns)
+  [[ $since == <-> ]] || { rm -f $SLEEPFILE; return 1 }
+  [[ $idle == <-> ]] || return 0
+  # Idle time only grows unless there was new input.
+  if (( idle < last_idle && $(date +%s) - since >= SLEEP_GRACE )); then
+    rm -f $SLEEPFILE
+    last_idle=0
+    log "in use again after sleep request; resuming"
+    return 1
+  fi
+  last_idle=$idle
+  return 0
+}
+
 chime() { $AFPLAY /System/Library/Sounds/$1.aiff >/dev/null 2>&1 }
 
 cleanup() {
   trap - EXIT
   set_disabled 0 || log "ERROR: could not restore normal sleep on exit"
-  rm -f $PIDFILE $HOLDFILE
+  rm -f $PIDFILE $HOLDFILE $SLEEPFILE
   log "stopped; normal lid sleep restored"
 }
 
 reconcile() {
   local source=$(power_source) want
   hold_left >/dev/null && source=dock-hold
+  sleep_requested && source=sleep-request
   case $source in
     dock-hold) want=1 ;;
     ac)      want=1 ;;
-    battery) want=0 ;;
+    battery|sleep-request) want=0 ;;
     *)       return ;;   # could not read power state: change nothing
   esac
   [[ $(sleep_disabled) == $want ]] && { failed=0; return }
@@ -108,7 +143,8 @@ case ${1:-} in
       exit 0
     fi
     print $$ > $PIDFILE
-    failed=0
+    failed=0 last_idle=0
+    rm -f $SLEEPFILE
     trap cleanup EXIT
     trap 'exit 0' INT TERM HUP
     log "started (pid $$)"
@@ -145,7 +181,8 @@ case ${1:-} in
       print -u2 "minutes must be a whole number from 1 to 60"
       exit 64
     fi
-    print $(( $(date +%s) + ${LIDWATCH_HOLD_SECONDS:-$(( minutes * 60 ))} )) > $HOLDFILE
+    put $HOLDFILE $(( $(date +%s) + ${LIDWATCH_HOLD_SECONDS:-$(( minutes * 60 ))} ))
+    rm -f $SLEEPFILE
     set_disabled 1
     if [[ $(sleep_disabled) != 1 ]]; then
       rm -f $HOLDFILE
@@ -160,11 +197,35 @@ case ${1:-} in
     print "Lid sleep is off for $minutes min. Shut the lid and dock."
     chime Glass
     ;;
+  sleep)
+    if [[ "$(idle_ns)" != <-> ]]; then
+      print -u2 "FAILED: cannot read keyboard/mouse idle time, so not sleeping."
+      chime Basso
+      exit 1
+    fi
+    rm -f $HOLDFILE
+    running_pid >/dev/null && put $SLEEPFILE $(date +%s)
+    set_disabled 0
+    if [[ $(sleep_disabled) != 0 ]]; then
+      rm -f $SLEEPFILE
+      log "ERROR: sleep could not re-enable system sleep"
+      print -u2 "FAILED: sleep is still turned off."
+      chime Basso
+      exit 1
+    fi
+    log "sleep: requested by user"
+    print "Sleeping. Press a key to wake."
+    chime Purr
+    # Again, in case the watcher was mid-check when the request was written.
+    set_disabled 0
+    $PMSET sleepnow >/dev/null 2>&1
+    ;;
   status)
     print "watcher:        $(running_pid || print 'not running')"
     print "power source:   $(power_source)"
     print "sleep disabled: $(sleep_disabled)"
     print "dock hold:      $(hold_left || print none)${$(hold_left):+ seconds left}"
+    print "sleep request:  $([[ -r $SLEEPFILE ]] && print active || print none)"
     print "lid closed:     $(lid_closed && print yes || print no)"
     [[ -r $LOG ]] && { print "\nrecent log:"; tail -n 8 $LOG }
     ;;
@@ -176,7 +237,7 @@ case ${1:-} in
     fi
     ;;
   *)
-    print -u2 "usage: lidwatch run | dock [minutes] | status | stop"
+    print -u2 "usage: lidwatch run | dock [minutes] | sleep | status | stop"
     exit 64
     ;;
 esac
